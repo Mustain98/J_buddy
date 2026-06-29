@@ -1,2 +1,9 @@
 fastapi
-uvicorn
+uvicorn[standard]
+sqlmodel
+python-jose[cryptography]
+passlib[bcrypt]
+python-multipart
+pydantic-settings
+psycopg[binary]
+email-validator

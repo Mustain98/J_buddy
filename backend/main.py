@@ -1,0 +1,14 @@
+from contextlib import asynccontextmanager
+from fastapi import FastAPI
+
+from app.core.database import create_db_and_tables
+from app.user.routes.user import router as user_router
+
+@asynccontextmanager
+async def lifespan(app:FastAPI):
+    create_db_and_tables()
+    yield
+
+app=FastAPI(title="J_buddy",lifespan=lifespan)
+
+app.include_router(user_router)
