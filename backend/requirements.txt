@@ -7,3 +7,10 @@ python-multipart
 pydantic-settings
 psycopg[binary]
 email-validator
+pgvector
+PyMuPDF
+python-docx
+httpx
+langchain-groq
+langchain-community
+langchain-postgres
