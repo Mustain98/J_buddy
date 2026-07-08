@@ -10,7 +10,7 @@ from app.jobs.services.job_service import getjobs as get_jobs
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
 
-@router.get("/", response_model=list[JobRead])
+@router.post("/get_live_jobs", response_model=list[JobRead])
 def getjobs(
     params:JobSearchQuery,
     session: Session = Depends(get_session),

@@ -33,7 +33,7 @@ def get_jobs_with_query(params: JobSearchQuery):
             timeout=20,
         )
 
-        if response.status_code in (401, 403, 429):
+        if response.status_code in (401, 403, 404, 429):
             print("JSearch retry status:", response.status_code)
             last_retry_response = response
             continue
@@ -44,8 +44,6 @@ def get_jobs_with_query(params: JobSearchQuery):
         print("JSearch jobs:", jobs)
         return jobs
 
-    if last_retry_response is not None and last_retry_response.status_code != 429:
-        last_retry_response.raise_for_status()
-
-    print("JSearch jobs: []", "status:", last_retry_response.status_code if last_retry_response else None)
+    print("JSearch: all keys failed",
+          "status:", last_retry_response.status_code if last_retry_response else None)
     return []

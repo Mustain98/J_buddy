@@ -1,5 +1,7 @@
+from sqlmodel import select
+
 from app.core.database import Session
-from app.jobs.models.job import Job
+from app.jobs.models.job import Job, utcnow
 from app.jobs.schemas.job_schema import JobCreate, JobRead, JobSearchQuery
 from app.jobs.providers.jsearch import get_jobs_with_query
 from app.jobs.services.vectorstore import index_job
@@ -59,8 +61,19 @@ def getjobs(session: Session, params: JobSearchQuery) -> list[JobRead]:
             employer_reviews=unrefined_job.get("employer_reviews"),
         )
 
-        job = Job(**job_data.model_dump())
-        session.add(job)
+        # Upsert: reuse the row if this listing was already stored.
+        job = session.exec(
+            select(Job).where(Job.external_id == job_data.external_id)
+        ).first()
+
+        if job:
+            for key, value in job_data.model_dump(exclude={"external_id"}).items():
+                setattr(job, key, value)
+            job.updated_at = utcnow()
+        else:
+            job = Job(**job_data.model_dump())
+            session.add(job)
+
         session.commit()
         session.refresh(job)
         index_job(job)
