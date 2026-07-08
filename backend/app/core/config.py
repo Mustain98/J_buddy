@@ -1,4 +1,9 @@
+from pathlib import Path
+
 from pydantic_settings import BaseSettings,SettingsConfigDict
+from pydantic import AliasChoices, Field, field_validator
+
+ENV_FILE=Path(__file__).resolve().parents[2]/".env"
 
 class Settings(BaseSettings):
     DATABASE_URL:str
@@ -14,6 +19,16 @@ class Settings(BaseSettings):
     EMBEDDING_API_KEY:str
     EMBEDDING_MODEL:str
 
-    model_config=SettingsConfigDict(env_file=".env",extra="ignore")
+    JSEARCH_API_KEYS:list[str]=Field(validation_alias=AliasChoices("JSEARCH_API_KEYS"))
+    jsearch_URL:str
+    
+    @field_validator("JSEARCH_API_KEYS",mode="before")
+    @classmethod
+    def parse_api_keys(cls,value):
+        if isinstance(value,str):
+            return[key.strip() for key in value.split(',') if key.strip()]
+        return value
+
+    model_config=SettingsConfigDict(env_file=ENV_FILE,extra="ignore",enable_decoding=False)
 
 settings=Settings()

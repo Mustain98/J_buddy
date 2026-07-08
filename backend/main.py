@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from app.core.database import create_db_and_tables
 from app.user.routes.user import router as user_router
 from app.cv.routes.cv import router as cv_router
+from app.jobs.routes.job import router as job_router
 
 @asynccontextmanager
 async def lifespan(app:FastAPI):
@@ -14,3 +15,4 @@ app=FastAPI(title="J_buddy",lifespan=lifespan)
 
 app.include_router(user_router)
 app.include_router(cv_router)
+app.include_router(job_router)
