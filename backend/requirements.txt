@@ -14,3 +14,6 @@ httpx
 langchain-groq
 langchain-community
 langchain-postgres
+upstash_redis
+arq
+requests

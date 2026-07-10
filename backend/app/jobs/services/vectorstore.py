@@ -19,11 +19,11 @@ def get_job_store()->PGVector:
 def _job_text(job:Job)->str:
     parts=[
         f"Title:{job.job_title or ''}",
-        f"Company:{job.employer_name or''}",
+        f"Company:{job.employer_name or ''}",
         f"Location:{job.job_location or ''}",
         f"Description:{job.job_description or ''}",
-        "Qualification: " + ", ".join(job.qualifications or ''),
-        "Responsibilities: "+ ", ".join(job.responsibilities or ''),
+        "Qualification: " + ", ".join(job.qualifications or []),
+        "Responsibilities: "+ ", ".join(job.responsibilities or []),
     ]
     return "\n".join(p for p in parts if p.strip().split(":",1)[-1].strip())
 

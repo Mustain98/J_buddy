@@ -6,7 +6,6 @@ models/job.py so the DB model can evolve (columns, indexes, storage
 details) without automatically changing what the API returns.
 """
 
-import uuid
 from datetime import datetime
 from typing import Any, Optional
 
@@ -95,7 +94,7 @@ class JobCreate(JobBase):
 
 class JobRead(JobBase):
     """Shape returned to API callers."""
-    id: uuid.UUID
+    id: str
     external_id: str
     created_at: datetime
     updated_at: datetime

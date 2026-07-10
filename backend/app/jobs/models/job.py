@@ -30,8 +30,8 @@ class Job(SQLModel, table=True):
     __tablename__ = "jobs"
 
     # Internal PK — always a fresh UUID4, independent of any upstream id.
-    id: uuid.UUID = Field(
-        default_factory=uuid.uuid4,
+    id: str = Field(
+        default_factory=lambda:str(uuid.uuid4()),
         primary_key=True,
         nullable=False,
     )

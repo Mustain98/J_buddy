@@ -2,10 +2,12 @@ import os
 import tempfile
 from pathlib import Path
 
+from arq.connections import ArqRedis
 from fastapi import APIRouter, UploadFile, File, Depends, HTTPException
 from sqlmodel import Session
 
 from app.core.database import get_session
+from app.task_manager.deps import get_arq
 from app.user.auth.dependencies import get_current_user
 from app.user.models.user import User
 
@@ -33,6 +35,7 @@ async def upload_cv(
     file: UploadFile = File(...),
     session: Session = Depends(get_session),
     current_user: User = Depends(get_current_user),
+    arq: ArqRedis = Depends(get_arq),
 ):
     extension = Path(file.filename or "").suffix.lower()
     if extension not in ALLOWED_EXTENSIONS:
@@ -50,6 +53,9 @@ async def upload_cv(
             index_resume_sections(session, resume_id, str(current_user.id), stale_ids)
         except Exception as e:
             print(f"[CV] section indexing failed: {e}")
+
+        # A new CV invalidates the old query set — rebuild it in the background.
+        await arq.enqueue_job("regenerate_queries_for_user", str(current_user.id))
 
         return UploadCVResponse(
             success=True,
