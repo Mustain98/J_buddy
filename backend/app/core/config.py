@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     # LLM settings — Groq, used for CV parsing
     LLM_API_KEY:str
     LLM_MODEL:str
+    # Chat agent model — must be a tool-calling-capable Groq model. Defaults to LLM_MODEL.
+    AGENT_MODEL:str|None=None
+    FALLBACK_MODEL:str|None=None
 
     # Embedding settings — Jina
     EMBEDDING_API_KEY:str

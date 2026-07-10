@@ -74,7 +74,9 @@ class JobSearchQuery(BaseModel):
     query: str
     page: int = 1
     cursor: Optional[str] = None
-    num_pages: Optional[int] = None
+    # JSearch caps num_pages at 20 (~10 jobs/page). Default to the max so every fetch —
+    # worker, manual endpoint, agent tool — pulls as many listings as the provider allows.
+    num_pages: int = 20
     country: Optional[str] = None
     language: Optional[str] = None
     location: Optional[str] = None

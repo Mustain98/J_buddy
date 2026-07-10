@@ -4,12 +4,13 @@ from app.core.database import Session
 from app.jobs.models.job import Job, utcnow
 from app.jobs.schemas.job_schema import JobCreate, JobRead, JobSearchQuery
 from app.jobs.providers.jsearch import get_jobs_with_query
-from app.jobs.services.vectorstore import index_job
+from app.jobs.services.vectorstore import build_job_documents, index_job_documents
 
 def getjobs(session: Session, params: JobSearchQuery) -> list[JobRead]:
     jobs = get_jobs_with_query(params)
 
     normalizedjobs: list[JobRead] = []
+    upserted: dict[str, Job] = {}  # by job.id — a listing can repeat across pages
     for unrefined_job in jobs:
         job_highlights = unrefined_job.get("job_highlights") or {}
 
@@ -74,10 +75,24 @@ def getjobs(session: Session, params: JobSearchQuery) -> list[JobRead]:
             job = Job(**job_data.model_dump())
             session.add(job)
 
-        session.commit()
-        session.refresh(job)
-        index_job(job)
-
+        upserted[job.id] = job
+        # Build the response shape pre-commit — every field is already in memory, which
+        # avoids a per-row refresh round trip after the single commit below.
         normalizedjobs.append(JobRead.model_validate(job))
+
+    # Materialize the vector documents BEFORE committing — commit expires the ORM objects,
+    # and reading them afterwards would lazy-refresh with one SELECT per job.
+    docs_by_id = build_job_documents(list(upserted.values()))
+
+    # One commit for the whole fetch (uncapped fetches upsert ~200 rows).
+    session.commit()
+
+    # Batch-embed after commit, best-effort: an embedding failure must not fail the fetch
+    # (mirrors the CV route's tolerant indexing). Un-indexed jobs are re-indexed on the
+    # next fetch that sees them.
+    try:
+        index_job_documents(docs_by_id)
+    except Exception as e:
+        print(f"[jobs] batch indexing failed ({len(docs_by_id)} jobs): {e}")
 
     return normalizedjobs

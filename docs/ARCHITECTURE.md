@@ -49,6 +49,10 @@ arq app.task_manager.settings.WorkerSettings     # background worker
 | `jobs` | Upserted on `external_id` (the provider's `job_id`, unique). Provider fields are `JSONB`, so any shape survives. `updated_at` drives eviction. |
 | `cv_queries` | Search queries. `source` is `"ai"` or `"user"`; `reason` is free-text prose. `priority` 1 = best fit. Unique on `(user_id, query)` — one row per query text per user. `updated_at` is bumped on re-search. |
 | `query_job_trace` | Provenance: which query surfaced which job. Unique on `(query_id, job_id)`. **Both FKs are `ON DELETE CASCADE`.** Written by *both* the worker and the manual-search route. |
+| `agent_conversations` | One chat thread per row. `user_id` FK, optional `job_id` (the job in focus). `updated_at` drives the newest-first listing. |
+| `agent_messages` | Ordered turns in a conversation (`conversation_id` FK, **`ON DELETE CASCADE`**). `role` = user/assistant/tool/system. Optional JSONB `tool_calls` and `artifact` (the roadmap/cover-letter/gap dict produced that turn). |
+| `agent_roadmaps` + `agent_roadmap_goals` | A persisted preparation roadmap and its ordered goals. One roadmap per conversation (updated in place on refinement). Goal children carry `phase`/`phase_order`/`order_in_phase` and a user-managed `status` (`not_started`/`in_progress`/`completed`); goal FK is **`ON DELETE CASCADE`**. |
+| `agent_cover_letters` | A persisted cover letter, one evolving draft per conversation. `recipient`/`subject`/`body`, editable via PATCH. |
 
 ### Vector collections
 
@@ -58,6 +62,7 @@ Both live in `langchain_pg_embedding`, partitioned by `collection_name`:
 |---|---|---|
 | `cv_sections` | One chunk per skill-group / experience / project / education / certification | the section row's `id` |
 | `jobs` | One chunk per job (title + company + location + description + qualifications + responsibilities) | the job's `id` |
+| `chat_messages` | One chunk per user/assistant agent message, scoped to its conversation | the message's `id` |
 
 Documents are keyed by id, so re-indexing upserts rather than duplicates.
 
@@ -87,14 +92,19 @@ enqueue nothing.
 ### 3. Job search — `POST /jobs/get_live_jobs` (authenticated)
 
 ```
-getjobs()                     -> JSearch -> upsert each Job -> index_job() (embed)
+getjobs()                     -> JSearch (num_pages=20, the provider max) -> upsert all Jobs
+                                 -> one commit -> batch-embed (one Jina call per 50 jobs)
 save_searched_query()         -> upsert a cv_queries row, source="user", priority=5
 write_traces()                -> link those jobs to that query
 should_regenerate()?          -> enqueue regenerate_queries_for_user
 ```
 
 `getjobs` is fully synchronous (blocking `requests` + blocking embedding calls), so the
-endpoint runs it via `asyncio.to_thread` to keep the event loop free.
+endpoint runs it via `asyncio.to_thread` to keep the event loop free. Every fetch path
+(this endpoint, the agent tool, the worker) shares `JobSearchQuery`'s default
+`num_pages=20` — JSearch's cap, ~10 listings/page — so a single query pulls as many jobs
+as the provider allows. Indexing is **batched and best-effort**: documents are built
+pre-commit, embedded in chunks of 50, and an embed failure never fails the fetch.
 
 **Query dedup.** `save_searched_query` upserts on `(user_id, query)`. Re-searching the same
 text reuses the row and bumps `updated_at`. Searching a query the AI generated **promotes**
@@ -116,16 +126,18 @@ from looping regeneration on every subsequent search.
 Read-only, ordered by `priority`. There is deliberately **no** endpoint to trigger
 generation.
 
-### 5. Suggestions — `GET /suggestions?limit=N`
+### 5. Suggestions — `GET /suggestions?page=1&count=10`
 
-A per-user ranked feed backed entirely by **Redis** (the arq pool doubles as the client).
+A per-user ranked feed backed by **Redis** (the arq pool doubles as the client), read
+through **stateless pagination** — pages never consume pool state.
 
 **Fit score** (`app/suggestions/fitscorer.py`, pure, no LLM):
 `fit = round(100 * (0.5 * keyword + 0.5 * semantic))`, 0–100.
 - *keyword*: fraction of the CV's skills + past role titles found in the job text
   (case-insensitive, word-boundary). The matched terms drive the `reason` string.
 - *semantic*: cosine relevance of the job to the CV, from one
-  `similarity_search_with_relevance_scores` over the whole `jobs` collection.
+  `similarity_search_with_relevance_scores` over the whole `jobs` collection
+  (`POOL_SIZE = 200`, i.e. 20 pages at the default `count=10`).
 
 **Redis layout** (all keys TTL **3 days**):
 
@@ -133,22 +145,31 @@ A per-user ranked feed backed entirely by **Redis** (the arq pool doubles as the
 |---|---|---|
 | `pool:{uid}` | ZSET | `job_id` → fit |
 | `meta:{uid}` | HASH | `job_id` → `{fit, reason, matched}` |
-| `served:{uid}` | SET | already handed out; excluded on rebuild |
-| `job:{id}` | STRING | JSON payload, **shared across all users** (memory win) |
+| `job:{id}` | STRING | JSON payload (incl. `job_description`), **shared across all users** (memory win) |
 
-**Sliding window:** `GET` returns the top-N by fit, `ZREM`s them and `SADD`s to `served`, so
-they never repeat. When `remaining < 10` it enqueues `refill_suggestion_pool`
-(recollect the user's queries → rebuild). A missing pool returns `{status:"building"}` and
-enqueues a build.
+**Pagination:** `GET` slices the ZSET by rank (`page`/`count`, default 10, best fit first)
+— **non-destructive**, so re-reading a page returns the same jobs. The response carries
+`total`, `total_pages`, `has_next`.
 
-**Catalog exhaustion:** once a user has been served every job, a rebuild would be empty —
-re-fetching the same listings can't help (same `external_id` → same job id → still served).
-`build_suggestion_pool` detects this (0 rows + non-empty served set), clears `served`, and
-rebuilds — the rotation restarts with best-fit jobs instead of an empty feed.
+**Never empty when avoidable:** a missing pool (cold or invalidated) is built
+**synchronously** in the request (`build_pool_rows` → `write_pool`) and page 1 is served
+immediately. Only two cases return no jobs: no CV (`status:"no_cv"`) and a DB with nothing
+to score yet (`status:"building"` — a `refill_suggestion_pool` job is enqueued and the
+client retries).
 
-**Invalidation (not incremental patching):** the pool is dropped (`DEL pool/meta/served`)
-and rebuilt lazily whenever the query set changes — on `regenerate_queries_for_user`, and on
-a genuinely new/promoted user search. A plain repeat search does nothing.
+**Payload hydration:** a shared `job:{id}` payload can expire independently of a user's
+pool. `read_page` reports the gaps; the route hydrates them from Postgres and re-caches —
+a TTL'd payload never drops a suggestion. A job evicted from the DB is skipped.
+
+**Explicit refresh — `POST /suggestions/refresh`:** when the client has traversed every
+page (`has_next` false) it asks for fresh listings. The endpoint enqueues
+`refill_suggestion_pool` (dedup'd via arq `_job_id`), which re-runs the user's queries
+against JSearch (20 pages each) and rebuilds the pool. The old pool keeps serving until the
+rebuild overwrites it — no gap. There is no hidden threshold-based auto-refill.
+
+**Invalidation (not incremental patching):** the pool is dropped (`DEL pool/meta`) whenever
+the query set changes — on `regenerate_queries_for_user`, and on a genuinely new/promoted
+user search. The next `GET` rebuilds it synchronously. A plain repeat search does nothing.
 
 **Single job — `GET /jobs/{job_id}`:** returns the job with the current user's fit
 attached. Cache-first: if the pool's `meta:{uid}` + `job:{id}` are alive, serve those (zero
@@ -172,6 +193,55 @@ genuinely dead postings stay gone. The join has **no `source` filter**, so user-
 queries are re-collected exactly like AI ones. A job with no trace at all (nothing wants it)
 is evicted with no re-fetch.
 
+### 7. Agent chatbot — `POST /agent/chat` (authenticated)
+
+A conversational career assistant (`app/agent/`) over a tool-calling
+`ChatGroq.bind_tools(...)` loop (`get_agent_chat()`, temperature 0.4). Each turn:
+
+```
+build_system_prompt()        -> CV summary (always) + selected job (if job_id) + anti-hallucination rules
+assemble_history_for_llm()   -> last few messages verbatim + top-k older messages by relevance
+loop (<= 5 iters): model.ainvoke -> run any tool_calls -> feed results back
+persist the user + assistant messages (with tool_calls / artifact)
+```
+
+**Threading is automatic — the client never manages ids.** An omitted/blank/unknown
+`conversation_id` **continues the user's most recent conversation**; a thread is created
+(system `str(uuid4())`) only when there is nothing to continue or the request sets
+`new_conversation: true`. A `conversation_id` belonging to another user falls through to
+the same auto behavior rather than leaking a 404 signal, and an unknown `job_id` is ignored
+(no FK error) — **the chat endpoint never 404s on ids**. The response always returns the
+resolved `conversation_id`, so clients that want explicit threading can echo it back.
+
+**Grounding & memory.** The system prompt injects the CV and, when the client sends a
+`job_id`, that job — the model is told to use only those facts and to call a tool rather than
+guess. History is **not replayed wholesale**: it's RAG over a `chat_messages` pgvector
+collection (recent turns verbatim + the older messages most relevant to the new question).
+
+**Tools** (`app/agent/services/tools.py`; we run them ourselves so each gets the authed
+`session`/`user_id`/`arq`/`conversation_id` via `ToolContext`):
+
+| Tool | Does |
+|---|---|
+| `search_live_jobs` | JSearch → upsert + embed → job cards. **Mirrors flow #3 exactly** — same `save_searched_query` + `write_traces` + pool invalidation + `should_regenerate` enqueue. No behavior change to manual search. |
+| `search_saved_jobs` | Semantic recall over the `jobs` collection (no live call). |
+| `get_job_details` | A stored job's full details + the user's fit score. |
+| `get_fit_score` | The user's fit number + reason + matched terms for a job (lighter than `get_job_details`). |
+| `analyze_gap` | CV-vs-job matched/missing skills — **inline** `GapAnalysis` artifact (not persisted). |
+| `generate_roadmap` | Structured roadmap (excludes CV skills), grouped into timed phases. **Persisted** to `agent_roadmaps` and updated in place per conversation. |
+| `draft_cover_letter` | Cover letter claiming only CV-supported experience. **Persisted** to `agent_cover_letters`, one per conversation. |
+
+Roadmap and cover-letter tools return the persisted **read** shape (carrying ids + goal
+`status`) as the turn's `artifact`; the LLM sees a `*Draft` schema via
+`with_structured_output` (no ids/status) and refinement reconciles goals by title,
+**preserving user-set status**.
+
+**Other endpoints.** `GET /agent/conversations`, `GET /agent/conversations/{id}` (history);
+`GET /agent/roadmaps`, `GET /agent/roadmaps/{id}` (goals grouped by phase),
+`GET /agent/roadmaps/{id}/goals`, `PATCH /agent/goals/{goal_id}` (status);
+`GET /agent/cover-letters`, `GET /agent/cover-letters/{id}`,
+`PATCH /agent/cover-letters/{id}`. All ownership-checked.
+
 ---
 
 ## Background tasks
@@ -180,10 +250,10 @@ Defined in `app/task_manager/tasks.py`, registered in `app/task_manager/settings
 
 | Task | Trigger | Does |
 |---|---|---|
-| `fetch_jobs_for_query(query_id, query_text)` | enqueued per query | JSearch → upsert + embed jobs → `write_traces()` |
+| `fetch_jobs_for_query(query_id, query_text)` | enqueued per query | JSearch (20 pages) → upsert + batch-embed jobs → `write_traces()` |
 | `regenerate_queries_for_user(user_id)` | CV upload, login safety net, >50% user-search ratio | CV + past searches → Groq → replace query set → enqueue a fetch per query → invalidate suggestion pool |
-| `build_suggestion_pool(user_id)` | login warm-build, cold `GET /suggestions` | semantic-search + fit-score → write `pool`/`meta`/`job:` to Redis |
-| `refill_suggestion_pool(user_id)` | `GET /suggestions` under threshold | recollect the user's queries → rebuild the pool |
+| `build_suggestion_pool(user_id)` | login warm-build (cold `GET` builds synchronously in-request) | semantic-search + fit-score → write `pool`/`meta`/`job:` to Redis |
+| `refill_suggestion_pool(user_id)` | `POST /suggestions/refresh`, or a cold `GET` finding an empty DB | recollect the user's queries (20 pages each) → rebuild the pool |
 | `evict_stale_jobs()` | cron, daily 03:00 | 7-day eviction (above) |
 
 Conventions worth preserving:
@@ -217,9 +287,16 @@ Conventions worth preserving:
 - [x] Fit scorer (0.5 keyword + 0.5 semantic, no LLM) with human-readable reason
 - [x] Redis suggestion pool: ranked feed, shared payloads, sliding window + background refill
 - [x] `GET /jobs/{job_id}` — single job with per-user fit score (cache-first)
+- [x] Job payload / suggestion cards include `job_description`
+- [x] Agent chatbot: tool-calling loop, CV/job-grounded prompt, RAG chat memory, `POST /agent/chat` + conversation history
+- [x] Agent tools: live/saved job search, job details, fit score, gap analysis, roadmap, cover letter
+- [x] Persisted roadmaps (phased goals + status) and cover letters, updated in place per conversation, with management endpoints
+- [x] Suggestions pagination (`page`/`count`, non-destructive) + synchronous cold build + `POST /suggestions/refresh`
+- [x] Uncapped per-query fetch (`num_pages=20`, JSearch max) with batched job embedding
+- [x] Chat auto-threading (omitted `conversation_id` continues the latest thread; `new_conversation` starts fresh)
 
 **Not started**
-- [ ] Pagination on `GET /queries` and job listings
+- [ ] Pagination on `GET /queries`
 - [ ] Case-insensitive query dedup (`"Python Developer"` vs `"python developer"` are distinct)
 - [ ] Alembic migrations (schema currently comes from `SQLModel.metadata.create_all`, which
       **never alters existing tables** — column changes require a manual drop)
@@ -239,6 +316,11 @@ Conventions worth preserving:
   FK resolution fails at runtime with `NoReferencedTableError`.
 - `Job.id`, `Query.id`, and `User.id` are all UUID **strings** (`VARCHAR`), not Postgres
   `UUID`. Keep FK columns as `str` to match.
+- **JSearch caps `num_pages` at 20** (~10 listings/page); `JobSearchQuery` defaults to that
+  max so every fetch path pulls as deep as the provider allows.
+- **Job embedding is batched** (`index_job_documents`, chunks of 50) and documents must be
+  built **before** `session.commit()` — commit expires the ORM objects, and touching them
+  afterwards costs one lazy-refresh SELECT per job.
 - `arq` needs the Redis wire protocol. The `upstash_redis` package is a REST client and
   cannot drive it — use Upstash's TCP endpoint. (REST creds may sit in `.env` for a future
   serverless deploy; they are deliberately unused. Decision settled: TCP everywhere.)

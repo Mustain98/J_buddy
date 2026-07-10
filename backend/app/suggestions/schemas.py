@@ -12,5 +12,10 @@ class SuggestionItem(BaseModel):
 
 
 class SuggestionBatch(BaseModel):
-    status: str  # "ok" | "building"
+    status: str  # "ok" | "building" | "no_cv" | "refreshing"
+    page: int = 1
+    count: int = 0          # items in this page
+    total: int = 0          # items in the whole pool
+    total_pages: int = 0
+    has_next: bool = False
     jobs: list[SuggestionItem] = []

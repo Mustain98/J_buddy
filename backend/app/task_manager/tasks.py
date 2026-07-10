@@ -12,7 +12,7 @@ from app.jobs.services.job_service import getjobs
 from app.jobs.services.vectorstore import get_job_store
 from app.query_manager.models.query import Query,QueryJobTrace,utcnow
 from app.query_manager.services.query_service import regenerate_queries
-from app.suggestions.pool import invalidate_pool, served_ids, write_pool
+from app.suggestions.pool import invalidate_pool, write_pool
 from app.suggestions.service import build_pool_rows
 # The worker never imports `main`, so no route pulls this model in. Without it the
 # `users` table is missing from SQLModel.metadata and resolving the
@@ -23,7 +23,8 @@ from app.user.models.user import User  # noqa: F401
 _JOB_TTL_DAYS = 7
 
 def _fetch_and_trace(query_id: str, query_text: str) -> int:
-    params = JobSearchQuery(query=query_text, page=1, num_pages=1)
+    # Schema default num_pages=20 (the JSearch max) — fetch as deep as the provider allows.
+    params = JobSearchQuery(query=query_text)
     # The task owns its session — `get_session` is a FastAPI generator dependency.
     with Session(engine) as session:
         jobs = getjobs(session, params)  # upserts Job rows and vectorizes each one
@@ -68,16 +69,11 @@ def _recollect_user_jobs(user_id: str) -> None:
 
 
 async def build_suggestion_pool(ctx, user_id: str) -> int:
-    """Rank the jobs collection against the user's CV and store the pool in Redis."""
+    """Rank the jobs collection against the user's CV and store the pool in Redis.
+    Reads are paginated and non-destructive, so there is no served-set filtering."""
     redis = ctx["redis"]
-    served = await served_ids(redis, user_id)
     try:
-        rows = await asyncio.to_thread(build_pool_rows, user_id, served)
-        if not rows and served:
-            # Catalog exhausted — the user has been served every job. Restart the
-            # rotation with best-fit jobs rather than leaving the feed empty.
-            await invalidate_pool(redis, user_id)
-            rows = await asyncio.to_thread(build_pool_rows, user_id, [])
+        rows = await asyncio.to_thread(build_pool_rows, user_id)
     except HTTPException as e:
         print(f"[worker] pool build skipped for {user_id}: {e.detail}")
         return 0

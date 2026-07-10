@@ -10,6 +10,9 @@ from app.cv.routes.cv import router as cv_router
 from app.jobs.routes.job import router as job_router
 from app.query_manager.routes.query import router as query_router
 from app.suggestions.routes import router as suggestions_router
+from app.agent.routes.agent import router as agent_router
+from app.agent.routes.roadmap import router as roadmap_router
+from app.agent.routes.cover_letter import router as cover_letter_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -25,3 +28,6 @@ app.include_router(cv_router)
 app.include_router(job_router)
 app.include_router(query_router)
 app.include_router(suggestions_router)
+app.include_router(agent_router)
+app.include_router(roadmap_router)
+app.include_router(cover_letter_router)

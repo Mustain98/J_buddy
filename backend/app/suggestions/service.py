@@ -15,8 +15,7 @@ from app.jobs.services.vectorstore import get_job_store
 from app.query_manager.services.query_service import _cv_summary
 from app.suggestions.fitscorer import build_reason, compute_fit, keyword_score, normalize_terms
 
-POOL_SIZE = 50
-OVERFETCH = 20  # fetch extra so served-filtering still fills the pool
+POOL_SIZE = 200  # 20 pages at the default page size of 10
 
 
 def _cv_terms(resume: dict) -> list[str]:
@@ -50,6 +49,7 @@ def _job_payload(job: Job) -> dict:
         "employer_name": job.employer_name,
         "employer_logo": job.employer_logo,
         "job_location": job.job_location,
+        "job_description": job.job_description,
         "job_is_remote": job.job_is_remote,
         "job_employment_type": job.job_employment_type,
         "job_apply_link": job.job_apply_link,
@@ -97,7 +97,7 @@ def score_job_for_user(user_id: str, job_id: str) -> dict | None:
     }
 
 
-def build_pool_rows(user_id: str, served_ids: list[str]) -> list[dict]:
+def build_pool_rows(user_id: str) -> list[dict]:
     """Ranked pool rows for a user. Raises HTTPException(404) if the user has no CV."""
     with Session(engine) as session:
         resume = fetch_resume_from_db(session, user_id)  # 404 if no CV
@@ -105,11 +105,7 @@ def build_pool_rows(user_id: str, served_ids: list[str]) -> list[dict]:
         cv_text = _cv_summary(resume)
 
         store = get_job_store()
-        hits = store.similarity_search_with_relevance_scores(
-            cv_text,
-            k=POOL_SIZE + OVERFETCH,
-            filter={"job_id": {"$nin": served_ids}} if served_ids else None,
-        )
+        hits = store.similarity_search_with_relevance_scores(cv_text, k=POOL_SIZE)
         semantic = {doc.metadata["job_id"]: score for doc, score in hits}
         if not semantic:
             return []
@@ -130,3 +126,13 @@ def build_pool_rows(user_id: str, served_ids: list[str]) -> list[dict]:
 
     rows.sort(key=lambda r: r["fit"], reverse=True)
     return rows[:POOL_SIZE]
+
+
+def payloads_from_db(job_ids: list[str]) -> dict[str, dict]:
+    """Hydrate shared job payloads that TTL'd out of Redis. Ids whose job row was evicted
+    are simply absent from the result."""
+    if not job_ids:
+        return {}
+    with Session(engine) as session:
+        jobs = session.exec(select(Job).where(col(Job.id).in_(job_ids))).all()
+    return {job.id: _job_payload(job) for job in jobs}

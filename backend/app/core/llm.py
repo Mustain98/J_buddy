@@ -15,6 +15,7 @@ from typing import List
 
 import httpx
 from langchain_core.embeddings import Embeddings
+from langchain_core.runnables import Runnable
 from langchain_groq import ChatGroq
 
 from app.core.config import settings
@@ -54,6 +55,27 @@ def get_chat() -> ChatGroq:
         model=settings.LLM_MODEL,
         temperature=0,
     )
+
+
+@lru_cache
+def get_agent_chat() -> Runnable:
+    """Conversational model for the job agent. Kept separate from ``get_chat`` (which is
+    temperature-0 for deterministic structured output) — the chat agent wants some
+    variation and must be a tool-calling-capable Groq model. Falls back to LLM_MODEL."""
+    main_model = ChatGroq(
+        api_key=settings.LLM_API_KEY,
+        model=settings.AGENT_MODEL or settings.LLM_MODEL,
+        temperature=0.4,
+    )
+    
+    fallback_model_name = settings.FALLBACK_MODEL or "openai/gpt-oss-120b"
+    fallback_model = ChatGroq(
+        api_key=settings.LLM_API_KEY,
+        model=fallback_model_name,
+        temperature=0.4,
+    )
+    
+    return main_model.with_fallbacks([fallback_model])
 
 
 @lru_cache
