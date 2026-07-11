@@ -3,7 +3,8 @@
 Each CV is chunked semantically by section: skills (one grouped chunk) and each
 experience / project / education / certification as its own chunk. Every chunk is
 a LangChain Document (metadata: type, resume_id, user_id) embedded with Jina and
-stored in PGVector. Retrieval is a similarity search scoped to the user.
+stored in PGVector. All of a user's resumes stay indexed; retrieval is a similarity
+search scoped to the user's CURRENT resume (switching CVs needs no re-embedding).
 """
 
 from functools import lru_cache
@@ -109,8 +110,21 @@ def index_resume_sections(
     return len(docs)
 
 
+def delete_resume_chunks(ids: list[str]) -> None:
+    """Purge a deleted resume's chunks by their document ids."""
+    if ids:
+        get_store().delete(ids=ids)
+
+
 # ── retrieval ───────────────────────────────────────────────────────────────
 
-def search_cv(user_id: str, query: str, k: int = 5) -> list[Document]:
-    store = get_store()
-    return store.similarity_search(query, k=k, filter={"user_id": user_id})
+def search_cv(session: Session, user_id: str, query: str, k: int = 5) -> list[Document]:
+    """Similarity search over the user's CURRENT resume only."""
+    from app.cv.services.db_service import get_current_resume
+
+    resume = get_current_resume(session, user_id)
+    if resume is None:
+        return []
+    return get_store().similarity_search(
+        query, k=k, filter={"user_id": user_id, "resume_id": resume.id}
+    )

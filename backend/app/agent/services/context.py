@@ -24,7 +24,16 @@ _ANTI_HALLUCINATION = (
     "revise any of these across turns when the user asks.\n\n"
     "CRITICAL TOOL INSTRUCTIONS:\n"
     "1. Only call the specific tool requested by the user. If they ask to analyze the gap, call ONLY 'analyze_gap'. Do NOT follow up with 'draft_cover_letter', 'generate_roadmap', or other tools unless explicitly requested.\n"
-    "2. Do not chain multiple tool calls in a single turn. Call at most one tool, wait for the result, and immediately reply to the user. Do not call multiple tools in sequence."
+    "2. Do not chain multiple tool calls in a single turn. Call at most one tool, wait for the result, and immediately reply to the user. Do not call multiple tools in sequence.\n\n"
+    "CONFIRM BEFORE GENERATING:\n"
+    "When the user FIRST asks for a gap analysis, roadmap, or cover letter, do NOT call the "
+    "tool yet. Reply in plain text with the details you intend to use — the target role, "
+    "which job (title + employer) if any, and any tone/focus/adjustments — and ask them to "
+    "confirm or adjust. Only call 'analyze_gap', 'generate_roadmap', or 'draft_cover_letter' "
+    "after the user confirms those details in a later message. Exception: revision requests "
+    "on an artifact that already exists in this conversation ('make it shorter', 'add X') "
+    "are already-confirmed instructions — call the tool directly with the change passed as "
+    "'adjustments', without asking again."
 )
 
 

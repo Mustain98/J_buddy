@@ -6,10 +6,20 @@ their id + user-set `status`; new goals are added (status not_started); dropped 
 deleted. Phase order is the first-appearance order of each phase label in the draft.
 """
 
-from sqlmodel import Session, desc, select
+from sqlmodel import Session, col, desc, select
 
 from app.agent.models.roadmap import Roadmap, RoadmapGoal, utcnow
-from app.agent.schemas.agent_schema import GoalRead, PhaseRead, RoadmapDraft, RoadmapRead
+from app.agent.schemas.agent_schema import (
+    GoalRead,
+    GoalUpdate,
+    PhaseRead,
+    RoadmapDraft,
+    RoadmapRead,
+    RoadmapSummary,
+    RoadmapUpdate,
+)
+from app.jobs.models.job import Job
+from app.jobs.schemas.job_schema import JobCard
 
 
 def _compute_ordering(goals) -> list[tuple]:
@@ -52,13 +62,21 @@ def upsert_roadmap(
     job_id: str | None,
     draft: RoadmapDraft,
 ) -> Roadmap:
-    existing = None
+    # One evolving roadmap per conversation; direct (no-conversation) generation keys on
+    # the job instead — regenerating for the same job updates in place, and a role-only
+    # direct roadmap (no job either) is the user's single general roadmap.
+    conditions = [Roadmap.user_id == user_id]
     if conversation_id:
-        existing = session.exec(
-            select(Roadmap)
-            .where(Roadmap.conversation_id == conversation_id, Roadmap.user_id == user_id)
-            .order_by(desc(Roadmap.updated_at))
-        ).first()
+        conditions.append(Roadmap.conversation_id == conversation_id)
+    else:
+        conditions.append(col(Roadmap.conversation_id).is_(None))
+        if job_id:
+            conditions.append(Roadmap.job_id == job_id)
+        else:
+            conditions.append(col(Roadmap.job_id).is_(None))
+    existing = session.exec(
+        select(Roadmap).where(*conditions).order_by(desc(Roadmap.updated_at))
+    ).first()
 
     ordering = _compute_ordering(draft.goals)
 
@@ -69,6 +87,7 @@ def upsert_roadmap(
             job_id=job_id,
             target_role=draft.target_role,
             summary=draft.summary or "",
+            description=draft.description or "",
         )
         session.add(roadmap)
         session.commit()
@@ -82,6 +101,7 @@ def upsert_roadmap(
     # Update the existing roadmap in place.
     existing.target_role = draft.target_role
     existing.summary = draft.summary or ""
+    existing.description = draft.description or ""
     if job_id:
         existing.job_id = job_id
     existing.updated_at = utcnow()
@@ -98,7 +118,8 @@ def upsert_roadmap(
     for g, po, oip in ordering:
         goal = by_title.get(g.title.strip().lower())
         if goal is not None and goal.id not in matched:
-            # Preserve id + status; refresh the rest.
+            # Preserve id + the user-owned fields (status, notes, links — never touched
+            # by refinement); refresh the LLM-owned rest.
             goal.phase = (g.phase or "").strip()
             goal.phase_order = po
             goal.order_in_phase = oip
@@ -130,6 +151,8 @@ def goal_to_read(goal: RoadmapGoal) -> GoalRead:
         why=goal.why,
         skills=list(goal.skills or []),
         resources=list(goal.resources or []),
+        notes=goal.notes or "",
+        links=list(goal.links or []),
         status=goal.status,
     )
 
@@ -151,10 +174,14 @@ def get_roadmap_read(session: Session, roadmap_id: str) -> RoadmapRead | None:
             phases.append(ph)  # goals are pre-sorted, so phases append in order
         ph.goals.append(gr)
 
+    job = session.get(Job, roadmap.job_id) if roadmap.job_id else None
     return RoadmapRead(
         id=roadmap.id,
         target_role=roadmap.target_role,
         summary=roadmap.summary,
+        description=roadmap.description,
+        job_id=roadmap.job_id,
+        job=JobCard.model_validate(job) if job else None,
         phases=phases,
     )
 
@@ -171,6 +198,37 @@ def list_roadmaps(session: Session, user_id: str) -> list[Roadmap]:
     return session.exec(
         select(Roadmap).where(Roadmap.user_id == user_id).order_by(desc(Roadmap.updated_at))
     ).all()
+
+
+def list_roadmap_summaries(session: Session, user_id: str) -> list[RoadmapSummary]:
+    """Listing rows with the referenced job's card attached (one batched job select)."""
+    roadmaps = list_roadmaps(session, user_id)
+    job_ids = [r.job_id for r in roadmaps if r.job_id]
+    jobs: dict[str, Job] = {}
+    if job_ids:
+        jobs = {
+            j.id: j
+            for j in session.exec(select(Job).where(col(Job.id).in_(job_ids))).all()
+        }
+    out = []
+    for r in roadmaps:
+        summary = RoadmapSummary.model_validate(r)
+        job = jobs.get(r.job_id) if r.job_id else None
+        if job:
+            summary.job = JobCard.model_validate(job)
+        out.append(summary)
+    return out
+
+
+def delete_roadmap(session: Session, roadmap: Roadmap) -> None:
+    """Goals cascade away via the roadmap_id FK (ondelete CASCADE)."""
+    session.delete(roadmap)
+    session.commit()
+
+
+def delete_goal(session: Session, goal: RoadmapGoal) -> None:
+    session.delete(goal)
+    session.commit()
 
 
 def get_owned_roadmap(session: Session, user_id: str, roadmap_id: str) -> Roadmap | None:
@@ -190,10 +248,42 @@ def get_owned_goal(session: Session, user_id: str, goal_id: str) -> RoadmapGoal 
     return goal
 
 
-def update_goal_status(session: Session, goal: RoadmapGoal, status: str) -> RoadmapGoal:
-    goal.status = status
+def update_goal(session: Session, goal: RoadmapGoal, body: GoalUpdate) -> RoadmapGoal:
+    """Apply a partial edit — only fields the client actually sent (status validated
+    by the route). `links` is stored as a list of {label, url} dicts."""
+    fields = body.model_dump(exclude_unset=True)
+    if "title" in fields and (fields["title"] or "").strip():
+        goal.title = fields["title"].strip()
+    if "why" in fields:
+        goal.why = fields["why"] or ""
+    if "notes" in fields:
+        goal.notes = fields["notes"] or ""
+    if "links" in fields:
+        goal.links = [link.model_dump() for link in (body.links or [])]
+    if "skills" in fields:
+        goal.skills = list(fields["skills"] or [])
+    if "resources" in fields:
+        goal.resources = list(fields["resources"] or [])
+    if fields.get("status"):
+        goal.status = fields["status"]
     goal.updated_at = utcnow()
     session.add(goal)
     session.commit()
     session.refresh(goal)
     return goal
+
+
+def update_roadmap(session: Session, roadmap: Roadmap, body: RoadmapUpdate) -> Roadmap:
+    """Apply a partial metadata edit (blank target_role is ignored — it must stay set)."""
+    fields = body.model_dump(exclude_unset=True)
+    if (fields.get("target_role") or "").strip():
+        roadmap.target_role = fields["target_role"].strip()
+    if "summary" in fields:
+        roadmap.summary = fields["summary"] or ""
+    if "description" in fields:
+        roadmap.description = fields["description"] or ""
+    roadmap.updated_at = utcnow()
+    session.add(roadmap)
+    session.commit()
+    session.refresh(roadmap)
+    return roadmap

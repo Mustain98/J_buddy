@@ -4,6 +4,7 @@ from datetime import timedelta
 from fastapi import HTTPException
 from sqlmodel import Session,col,delete,select
 
+from app.board.models.saved_job import SavedJob
 from app.core.database import engine
 from app.jobs.models.job import Job
 from app.jobs.schemas.job_schema import JobSearchQuery
@@ -89,7 +90,14 @@ async def refill_suggestion_pool(ctx, user_id: str) -> int:
 def _evict_stale_jobs() -> tuple[int, list[tuple[str, str]]]:
     cutoff = utcnow() - timedelta(days=_JOB_TTL_DAYS)
     with Session(engine) as session:
-        stale_ids = session.exec(select(Job.id).where(Job.updated_at < cutoff)).all()
+        # Jobs on anyone's kanban board are pinned — the user saved/applied to them, so
+        # they must survive even when the provider stops returning the listing.
+        stale_ids = session.exec(
+            select(Job.id).where(
+                Job.updated_at < cutoff,
+                ~col(Job.id).in_(select(SavedJob.job_id)),
+            )
+        ).all()
         if not stale_ids:
             return 0, []
 

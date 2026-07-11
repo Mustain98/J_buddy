@@ -45,6 +45,8 @@ class ResumeSchema(BaseModel):
 class ResumeResponse(BaseModel):
     id: str
     user_id: str
+    is_current: bool = False
+    original_filename: Optional[str] = None
     name: Optional[str] = None
     email: Optional[str] = None
     phone: Optional[str] = None
@@ -66,6 +68,23 @@ class UploadCVResponse(BaseModel):
     message: str
     resume_id: str
     data: ResumeSchema
+
+
+class CVListItem(BaseModel):
+    """Row for the CV manager list — file metadata, not the parsed content."""
+    id: str
+    original_filename: Optional[str] = None
+    content_type: Optional[str] = None
+    file_size: Optional[int] = None
+    is_current: bool = False
+    name: Optional[str] = None
+    created_at: Optional[datetime] = None
+
+    model_config = {"from_attributes": True}
+
+
+class DownloadUrlResponse(BaseModel):
+    url: str
 
 
 class EvidenceQuery(BaseModel):

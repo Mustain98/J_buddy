@@ -89,6 +89,26 @@ class JobSearchQuery(BaseModel):
     fields: Optional[str] = None
 
 
+class JobCard(BaseModel):
+    """Compact job subset for selectable cards (agent chat results, kanban board,
+    artifact job references). Built straight off a `Job` row via `model_validate`."""
+    id: str
+    external_id: Optional[str] = None
+    job_title: Optional[Any] = None
+    employer_name: Optional[Any] = None
+    employer_logo: Optional[Any] = None
+    job_location: Optional[Any] = None
+    job_description: Optional[Any] = None
+    job_is_remote: Optional[Any] = None
+    job_employment_type: Optional[Any] = None
+    job_apply_link: Optional[Any] = None
+    job_min_salary: Optional[Any] = None
+    job_max_salary: Optional[Any] = None
+    job_posted_at: Optional[Any] = None
+
+    model_config = {"from_attributes": True}
+
+
 class JobCreate(JobBase):
     """Shape used internally when building a Job from a raw JSearch record."""
     external_id: str

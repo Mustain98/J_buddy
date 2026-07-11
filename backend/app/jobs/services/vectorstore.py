@@ -39,13 +39,6 @@ def _job_document(job:Job)->Document:
         },
     )
 
-def index_job(job:Job)->None:
-    store=get_job_store()
-    doc_id=str(job.id)
-    store.delete(ids=[doc_id])
-    if _job_text(job).strip():
-        store.add_documents([_job_document(job)],ids=[doc_id])
-
 def build_job_documents(jobs:list[Job])->dict[str,Document]:
     """Materialize Documents from in-memory Job attributes. Callers that commit before
     indexing must call this PRE-commit — expired ORM objects would otherwise lazy-refresh

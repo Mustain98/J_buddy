@@ -12,14 +12,15 @@ from typing import Any, Optional
 
 from arq.connections import ArqRedis
 from fastapi import HTTPException
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 from app.agent.schemas.agent_schema import JobCard
 from app.agent.services import artifacts, cover_letter_service, roadmap_service
+from app.board import service as board_service
 from app.jobs.models.job import Job
 from app.jobs.schemas.job_schema import JobSearchQuery
 from app.jobs.services.job_query_service import save_searched_query, should_regenerate, write_traces
-from app.jobs.services.job_service import getjobs
+from app.jobs.services.job_service import getjobs, resolve_job_id
 from app.jobs.services.vectorstore import get_job_store
 from app.suggestions.pool import invalidate_pool
 from app.suggestions.service import score_job_for_user
@@ -109,7 +110,7 @@ TOOL_SCHEMAS: list[dict] = [
         "type": "function",
         "function": {
             "name": "analyze_gap",
-            "description": "Compare the user's CV against a job and report matched vs missing skills. Use for 'what do I lack for this job'.",
+            "description": "Compare the user's CV against a job and report matched vs missing skills. Use for 'what do I lack for this job'. Only call this after the user has confirmed the details (which job) in this conversation; on their first request, reply asking for confirmation instead.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -122,7 +123,7 @@ TOOL_SCHEMAS: list[dict] = [
         "type": "function",
         "function": {
             "name": "generate_roadmap",
-            "description": "Build a preparation roadmap of skills to learn (excluding skills already on the CV) for a target role or job. Use for 'build me a roadmap'.",
+            "description": "Build a preparation roadmap of skills to learn (excluding skills already on the CV) for a target role or job. Use for 'build me a roadmap'. Only call this after the user has confirmed the details (target role, job, focus) in this conversation; on their first request, reply asking for confirmation instead. Revisions of an existing roadmap don't need re-confirmation.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -138,7 +139,7 @@ TOOL_SCHEMAS: list[dict] = [
         "type": "function",
         "function": {
             "name": "draft_cover_letter",
-            "description": "Draft a cover letter for a job, claiming only CV-supported experience. Use for 'draft a cover letter'.",
+            "description": "Draft a cover letter for a job, claiming only CV-supported experience. Use for 'draft a cover letter'. Only call this after the user has confirmed the details (job, tone) in this conversation; on their first request, reply asking for confirmation instead. Revisions of an existing draft don't need re-confirmation.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -153,34 +154,24 @@ TOOL_SCHEMAS: list[dict] = [
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 
-def _resolve_job_id(session: Session, job_id: str | None) -> str | None:
+# Accepts the internal UUID or the provider's external_id; canonical impl lives in the
+# jobs service so the direct-generation endpoints and board share it.
+_resolve_job_id = resolve_job_id
+
+
+def _auto_save(ctx: ToolContext, job_id: str | None) -> None:
+    """Generating an artifact for a job is a commitment — put it on the kanban board.
+    Best-effort: board bookkeeping must never break a chat turn. (Viewing details /
+    fit / gap does NOT save.)"""
     if not job_id:
-        return None
-    job = session.get(Job, job_id)
-    if job:
-        return job.id
-    stmt = select(Job).where(Job.external_id == str(job_id))
-    job = session.exec(stmt).first()
-    if job:
-        return job.id
-    return None
+        return
+    try:
+        board_service.ensure_saved(ctx.session, ctx.user_id, job_id)
+    except Exception:
+        pass
 
 def _job_card(job: Job) -> dict:
-    return JobCard(
-        id=job.id,
-        external_id=job.external_id,
-        job_title=job.job_title,
-        employer_name=job.employer_name,
-        employer_logo=job.employer_logo,
-        job_location=job.job_location,
-        job_description=job.job_description,
-        job_is_remote=job.job_is_remote,
-        job_employment_type=job.job_employment_type,
-        job_apply_link=job.job_apply_link,
-        job_min_salary=job.job_min_salary,
-        job_max_salary=job.job_max_salary,
-        job_posted_at=job.job_posted_at,
-    ).model_dump()
+    return JobCard.model_validate(job).model_dump()
 
 
 def _cards_summary(cards: list[dict]) -> str:
@@ -304,6 +295,7 @@ async def _generate_roadmap(args: dict, ctx: ToolContext) -> ToolResult:
         adjustments=args.get("adjustments"),
         previous=previous,
     )
+    _auto_save(ctx, job_id)
     # Persist (update the conversation's roadmap in place, preserving goal status), then
     # return the stored read shape so the artifact carries ids + statuses.
     roadmap = roadmap_service.upsert_roadmap(
@@ -327,6 +319,7 @@ async def _draft_cover_letter(args: dict, ctx: ToolContext) -> ToolResult:
         adjustments=args.get("adjustments"),
         previous=previous,
     )
+    _auto_save(ctx, job_id)
     cover = cover_letter_service.upsert_cover_letter(
         ctx.session, ctx.user_id, ctx.conversation_id, job_id, draft
     )

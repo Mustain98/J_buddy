@@ -41,6 +41,11 @@ class Roadmap(SQLModel, table=True):
     job_id: Optional[str] = Field(default=None, foreign_key="jobs.id", nullable=True)
     target_role: str = Field(nullable=False)
     summary: str = Field(default="")
+    # Fuller grounded overview (what the roadmap is for, how it approaches the target) —
+    # distinct from the one-line summary. NOTE: added after the table first shipped;
+    # create_all never ALTERs, so existing DBs need
+    #   ALTER TABLE agent_roadmaps ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT ''
+    description: str = Field(default="")
     created_at: datetime = Field(
         default_factory=utcnow,
         sa_column=Column(DateTime(timezone=True), nullable=False),
@@ -67,6 +72,13 @@ class RoadmapGoal(SQLModel, table=True):
     why: str = Field(default="")
     skills: Optional[Any] = Field(default=None, sa_column=Column(JSONB, nullable=True))
     resources: Optional[Any] = Field(default=None, sa_column=Column(JSONB, nullable=True))
+    # User-owned fields (like `status`): never written by the LLM, preserved across
+    # refinements. `links` is a JSONB list of {"label": str|null, "url": str}.
+    # NOTE: added after the table first shipped; create_all never ALTERs, so existing DBs need
+    #   ALTER TABLE agent_roadmap_goals ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT '';
+    #   ALTER TABLE agent_roadmap_goals ADD COLUMN IF NOT EXISTS links JSONB;
+    notes: str = Field(default="")
+    links: Optional[Any] = Field(default=None, sa_column=Column(JSONB, nullable=True))
     status: str = Field(default=STATUS_NOT_STARTED, index=True)
     created_at: datetime = Field(
         default_factory=utcnow,

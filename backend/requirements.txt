@@ -17,3 +17,4 @@ langchain-postgres
 upstash_redis
 arq
 requests
+supabase

@@ -30,21 +30,9 @@ class ChatRequest(BaseModel):
 
 # ── job cards (surfaced when a search tool runs) ─────────────────────────────
 
-class JobCard(BaseModel):
-    """Compact job for selectable cards. Mirrors `_job_payload` in suggestions/service.py."""
-    id: str
-    external_id: Optional[str] = None
-    job_title: Optional[Any] = None
-    employer_name: Optional[Any] = None
-    employer_logo: Optional[Any] = None
-    job_location: Optional[Any] = None
-    job_description: Optional[Any] = None
-    job_is_remote: Optional[Any] = None
-    job_employment_type: Optional[Any] = None
-    job_apply_link: Optional[Any] = None
-    job_min_salary: Optional[Any] = None
-    job_max_salary: Optional[Any] = None
-    job_posted_at: Optional[Any] = None
+# Canonical definition lives in the jobs domain; re-exported here so agent-side imports
+# (tools, routes) keep working and the board/artifact reads share the same shape.
+from app.jobs.schemas.job_schema import JobCard  # noqa: E402, F401
 
 
 # ── LLM draft shapes (with_structured_output targets — NO ids/status) ────────
@@ -62,7 +50,11 @@ class GoalDraft(BaseModel):
 
 class RoadmapDraft(BaseModel):
     target_role: str
-    summary: str = Field(description="Short overview of the path")
+    summary: str = Field(description="One-line overview of the path")
+    description: str = Field(
+        description="2-4 sentence grounded overview: what this roadmap prepares the "
+        "candidate for and how it approaches the target role/job"
+    )
     goals: list[GoalDraft] = Field(
         description="Learning goals grouped into ordered phases, EXCLUDING skills already on the CV"
     )
@@ -76,6 +68,12 @@ class CoverLetterDraft(BaseModel):
 
 # ── read / chat-artifact shapes (carry ids + status; type discriminator) ─────
 
+class LinkItem(BaseModel):
+    """A user-attached link on a goal (label optional, shown instead of the raw URL)."""
+    label: Optional[str] = None
+    url: str
+
+
 class GoalRead(BaseModel):
     id: str
     phase: str
@@ -85,6 +83,8 @@ class GoalRead(BaseModel):
     why: str
     skills: list[str] = Field(default_factory=list)
     resources: list[str] = Field(default_factory=list)
+    notes: str = ""
+    links: list[LinkItem] = Field(default_factory=list)
     status: str
 
 
@@ -99,6 +99,9 @@ class RoadmapRead(BaseModel):
     id: str
     target_role: str
     summary: str
+    description: str = ""
+    job_id: Optional[str] = None
+    job: Optional[JobCard] = None  # the referenced job, when the roadmap targets one
     phases: list[PhaseRead] = Field(default_factory=list)
 
 
@@ -108,6 +111,8 @@ class CoverLetterRead(BaseModel):
     recipient: str
     subject: Optional[str] = None
     body: str
+    job_id: Optional[str] = None
+    job: Optional[JobCard] = None  # the job this letter was drafted for
 
 
 class GapAnalysis(BaseModel):
@@ -123,10 +128,41 @@ Artifact = Annotated[
 ]
 
 
+# ── direct generation request bodies (no chat) ───────────────────────────────
+
+class RoadmapGenerateRequest(BaseModel):
+    """At least one of job_id / target_role is required. With a job, the roadmap is
+    grounded in (and recorded against) it; role-only builds a general roadmap."""
+    job_id: Optional[str] = None  # internal id or the provider's external_id
+    target_role: Optional[str] = None  # defaults to the job's title when omitted
+    adjustments: Optional[str] = None
+
+
+class CoverLetterGenerateRequest(BaseModel):
+    job_id: str  # internal id or the provider's external_id
+    adjustments: Optional[str] = None
+
+
 # ── update request bodies (management endpoints) ─────────────────────────────
 
-class GoalStatusUpdate(BaseModel):
-    status: str = Field(description="One of: not_started | in_progress | completed")
+class GoalUpdate(BaseModel):
+    """Partial goal edit — only the fields sent are applied."""
+    title: Optional[str] = None
+    why: Optional[str] = None
+    notes: Optional[str] = None
+    links: Optional[list[LinkItem]] = None
+    skills: Optional[list[str]] = None
+    resources: Optional[list[str]] = None
+    status: Optional[str] = Field(
+        default=None, description="One of: not_started | in_progress | completed"
+    )
+
+
+class RoadmapUpdate(BaseModel):
+    """Partial roadmap-metadata edit (goals are edited via their own endpoint)."""
+    target_role: Optional[str] = None
+    summary: Optional[str] = None
+    description: Optional[str] = None
 
 
 class CoverLetterUpdate(BaseModel):
@@ -140,8 +176,10 @@ class RoadmapSummary(BaseModel):
     id: str
     target_role: str
     summary: str
+    description: str = ""
     conversation_id: Optional[str] = None
     job_id: Optional[str] = None
+    job: Optional[JobCard] = None  # attached by the listing service; None on ORM validate
     created_at: datetime
     updated_at: datetime
 
@@ -155,6 +193,7 @@ class CoverLetterSummary(BaseModel):
     subject: Optional[str] = None
     conversation_id: Optional[str] = None
     job_id: Optional[str] = None
+    job: Optional[JobCard] = None  # attached by the listing service; None on ORM validate
     created_at: datetime
     updated_at: datetime
 

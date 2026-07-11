@@ -9,10 +9,33 @@ def _uuid() -> str:
 
 
 class Resume(SQLModel, table=True):
+    """A user can keep several CVs; exactly one is `is_current` (enforced in the service,
+    plus a partial unique index). The original file lives in Supabase Storage under
+    `storage_key`. NOTE: multi-CV shipped after this table did; create_all never ALTERs,
+    so existing DBs need the manual migration:
+      ALTER TABLE resumes DROP CONSTRAINT IF EXISTS resumes_user_id_key;
+      DROP INDEX IF EXISTS ix_resumes_user_id;
+      CREATE INDEX IF NOT EXISTS ix_resumes_user_id ON resumes (user_id);
+      ALTER TABLE resumes ADD COLUMN IF NOT EXISTS is_current BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE resumes ADD COLUMN IF NOT EXISTS storage_key VARCHAR;
+      ALTER TABLE resumes ADD COLUMN IF NOT EXISTS original_filename VARCHAR;
+      ALTER TABLE resumes ADD COLUMN IF NOT EXISTS content_type VARCHAR;
+      ALTER TABLE resumes ADD COLUMN IF NOT EXISTS file_size INTEGER;
+      UPDATE resumes SET is_current = TRUE;
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_resumes_one_current_per_user
+        ON resumes (user_id) WHERE is_current;
+    """
+
     __tablename__ = "resumes"
 
     id: str = Field(primary_key=True, default_factory=_uuid)
-    user_id: str = Field(foreign_key="users.id", index=True, unique=True)
+    user_id: str = Field(foreign_key="users.id", index=True)
+
+    is_current: bool = Field(default=False, index=True)
+    storage_key: Optional[str] = Field(default=None)
+    original_filename: Optional[str] = Field(default=None)
+    content_type: Optional[str] = Field(default=None)
+    file_size: Optional[int] = Field(default=None)
 
     name: Optional[str] = Field(default=None)
     email: Optional[str] = Field(default=None)

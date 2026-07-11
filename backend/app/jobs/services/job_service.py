@@ -6,6 +6,19 @@ from app.jobs.schemas.job_schema import JobCreate, JobRead, JobSearchQuery
 from app.jobs.providers.jsearch import get_jobs_with_query
 from app.jobs.services.vectorstore import build_job_documents, index_job_documents
 
+
+def resolve_job_id(session: Session, job_id: str | None) -> str | None:
+    """Resolve a client/model-supplied id to our internal Job.id — accepts either the
+    internal UUID or the provider's external_id. None when the job isn't stored."""
+    if not job_id:
+        return None
+    job = session.get(Job, job_id)
+    if job:
+        return job.id
+    job = session.exec(select(Job).where(Job.external_id == str(job_id))).first()
+    return job.id if job else None
+
+
 def getjobs(session: Session, params: JobSearchQuery) -> list[JobRead]:
     jobs = get_jobs_with_query(params)
 

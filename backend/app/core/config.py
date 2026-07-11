@@ -25,6 +25,13 @@ class Settings(BaseSettings):
     EMBEDDING_API_KEY:str
     EMBEDDING_MODEL:str
 
+    # Supabase Storage — original CV files live in a private bucket.
+    # Empty defaults so the app still boots without them; storage.py raises a clear
+    # error on first use if unset.
+    SUPABASE_URL:str=""
+    SUPABASE_SERVICE_KEY:str=""
+    SUPABASE_CV_BUCKET:str="cvs"
+
     JSEARCH_API_KEYS:list[str]=Field(validation_alias=AliasChoices("JSEARCH_API_KEYS"))
     jsearch_URL:str
     

@@ -42,6 +42,14 @@ def get_or_create_conversation(
     # Validate the job focus up front — a bogus id must not become an FK violation.
     if job_id and session.get(Job, job_id) is None:
         job_id = None
+    if job_id:
+        # Selecting a job for the thread is a commitment — auto-save it to the kanban
+        # board (no-op if already there). Best-effort: never break the chat turn.
+        try:
+            from app.board import service as board_service
+            board_service.ensure_saved(session, user_id, job_id)
+        except Exception:
+            pass
 
     convo: Conversation | None = None
     if conversation_id and conversation_id.strip():
